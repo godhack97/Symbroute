@@ -1,0 +1,72 @@
+name: symbroute
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: symbroute
+      POSTGRES_DB: symbroute
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python3 scripts/init_env.py}
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U symbroute -d symbroute]
+      interval: 5s
+      retries: 20
+    networks: [private]
+    restart: unless-stopped
+  embedder:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+    command: [--model-id, intfloat/multilingual-e5-small, --revision, 614241f622f53c4eeff9890bdc4f31cfecc418b3, --port, '80', --max-batch-tokens, '2048', --max-client-batch-size, '32', --tokenization-workers, '2']
+    environment:
+      OMP_NUM_THREADS: '2'
+    volumes: [model:/data]
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1/health]
+      interval: 10s
+      retries: 30
+      start_period: 60s
+    networks: [private]
+    cpus: 2.0
+    mem_limit: 1536m
+    restart: unless-stopped
+  api:
+    image: symbroute:local
+    build:
+      context: .
+      target: api
+    env_file: .env
+    environment:
+      SYMBROUTE_ALLOWED_HOSTS: ${SYMBROUTE_ALLOWED_HOSTS:-localhost,127.0.0.1,api}
+    ports: [127.0.0.1:7781:7781]
+    depends_on:
+      db: {condition: service_healthy}
+      embedder: {condition: service_healthy}
+    networks: [private]
+    cpus: 1.0
+    mem_limit: 768m
+    read_only: true
+    tmpfs: [/tmp:size=64m]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+  importer:
+    profiles: [tools]
+    image: symbroute-importer:local
+    build:
+      context: .
+      target: importer
+    env_file: .env
+    volumes:
+      - ${SYMBROUTE_SOURCE:-./workspace}:/source:ro
+      - index:/data
+    depends_on:
+      db: {condition: service_healthy}
+      embedder: {condition: service_healthy}
+    networks: [private]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  database:
+  model:
+  index:
+networks:
+  private:

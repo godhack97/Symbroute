@@ -1,0 +1,10 @@
+/target/
+.env
+.env.*
+!.env.example
+/workspace/
+/data/
+/backups/
+*.dump
+__pycache__/
+*.pyc

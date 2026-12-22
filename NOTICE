@@ -1,0 +1,15 @@
+Symbroute
+Copyright 2026 Symbroute contributors.
+
+Symbroute is an independently maintained Rust MCP search service derived from
+our structural-search adapter originally developed around Graphify. It is not
+a Graphify Labs product and does not claim authorship of the upstream extractor.
+
+The optional Python importer depends on Graphify (Python distribution graphifyy)
+by Graphify Labs: https://github.com/Graphify-Labs/graphify
+Pinned source revision: 2229fd5871a460d383406b889fe3ba1f7108a418
+Graphify upstream is licensed under Apache-2.0 and includes its own third-party
+notices. Its source is fetched as a dependency, not vendored in this repository.
+
+Rust dependency versions are recorded in Cargo.lock. The multilingual-e5-small
+model and TEI runtime are separate third-party artifacts with their own licenses.

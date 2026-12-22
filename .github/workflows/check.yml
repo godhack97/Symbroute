@@ -1,0 +1,18 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check --locked
+      - run: python3 -m compileall -q importer scripts tests
+      - run: python3 scripts/init_env.py
+      - run: docker compose up -d --wait db
+      - run: docker compose -f compose.build.yml build api importer
+      - run: docker compose --profile tools run --rm --no-deps --entrypoint python importer /service/tests/blackbox.py
+      - if: always()
+        run: docker compose down -v

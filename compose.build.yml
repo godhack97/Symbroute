@@ -1,0 +1,12 @@
+name: symbroute-build
+services:
+  api:
+    image: symbroute:local
+    build:
+      context: .
+      target: api
+  importer:
+    image: symbroute-importer:local
+    build:
+      context: .
+      target: importer
