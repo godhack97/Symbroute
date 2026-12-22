@@ -102,7 +102,7 @@ async fn one(app: &Arc<App>, value: &Value) -> Option<Value> {
             } else {
                 "2025-03-26"
             };
-            json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"Symbroute","version":env!("CARGO_PKG_VERSION")},"instructions":"Read-only project structure. Search auto resolves exact symbols/paths or semantic questions. Brief files entries contain source and [node_handle,line,symbol] rows; use handles with get/neighbors/path. detail=full fetches metadata; path restricts source prefix; diverse=false retains several nodes in a file. Agent memory is outside this service. This is a trusted-operator service; check index freshness in context."})
+            json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"Symbroute","version":env!("CARGO_PKG_VERSION")},"instructions":"Read-only project structure. Search auto resolves exact symbols/paths or semantic questions. Brief files entries contain source and [node_handle,line,symbol] rows; use handles with get/neighbors/path. detail=files lists code paths only; scope=all/code/schema selects the search domain. Schema rows contain [handle,object_type,qualified_name]. Only database structure is indexed, never application rows. detail=full fetches metadata; path restricts source prefix; diverse=false retains several nodes in a file. Agent memory is outside this service. This is a trusted-operator service; check index freshness in context."})
         }
         "ping" => json!({}),
         "tools/list" => app.tools.clone(),
@@ -229,6 +229,12 @@ async fn stdio_proxy(token: &str) -> anyhow::Result<()> {
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
+    if env::args().any(|arg| arg == "--healthcheck") {
+        let port = env::var("SYMBROUTE_PORT").unwrap_or("7781".into());
+        let status = reqwest::Client::new().post(format!("http://127.0.0.1:{port}/mcp")).timeout(Duration::from_secs(5)).send().await?.status();
+        if status != StatusCode::UNAUTHORIZED { anyhow::bail!("Unexpected health status"); }
+        return Ok(());
+    }
     let token =
         env::var("SYMBROUTE_API_KEY").map_err(|_| anyhow::anyhow!("SYMBROUTE_API_KEY required"))?;
     if token.len() < 32 {

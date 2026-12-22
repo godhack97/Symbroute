@@ -69,21 +69,26 @@ def main():
         if start%200==0:
             print(f'Embedded {min(start+8,len(pending))}/{len(pending)}',flush=True)
     # All embeddings must exist before publishing the replacement code snapshot.
-    # Non-code rows are outside this importer and never exposed by the API.
+    # Schema nodes belong to their own importer and are preserved here.
     with db() as conn:
+        conn.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(PROJECT,))
         conn.execute("DELETE FROM items WHERE project=%s AND kind='code'",(PROJECT,))
-        conn.execute('DELETE FROM edges WHERE project=%s',(PROJECT,))
+        conn.execute("DELETE FROM edges WHERE project=%s AND source LIKE 'code:%%' AND target LIKE 'code:%%'",(PROJECT,))
         with conn.cursor() as cur:
             cur.executemany('INSERT INTO items(project,id,kind,title,body,attrs,fingerprint,embedding) VALUES(%s,%s,\'code\',%s,%s,%s,%s,%s::vector)',
                 [(PROJECT,'code:'+id,title,body,Jsonb(attrs),f,cache[f]) for id,title,body,attrs,f in prepared])
             cur.executemany('INSERT INTO edges VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING',
                 [(PROJECT,'code:'+str(e['source']),'code:'+str(e['target']),str(e.get('relation','related')),Jsonb({k:v for k,v in e.items() if k in ('confidence','weight')})) for e in edges])
+        conn.execute("DELETE FROM edges e WHERE project=%s AND (NOT EXISTS(SELECT 1 FROM items i WHERE i.project=e.project AND i.id=e.source) OR NOT EXISTS(SELECT 1 FROM items i WHERE i.project=e.project AND i.id=e.target))",(PROJECT,))
         details = {'nodes':len(nodes),'edges':len(edges),'vectors':len(nodes),'graphify_version':version('graphifyy'),
                    'model':'intfloat/multilingual-e5-small','dimensions':384,
                    'source':{'type':'local-mounted-tree','root':'/source'}}
-        conn.execute('INSERT INTO sync_state(project,details) VALUES(%s,%s) ON CONFLICT(project) DO UPDATE SET details=excluded.details,updated_at=now()', (PROJECT,Jsonb(details)))
+        conn.execute('INSERT INTO sync_state(project,details) VALUES(%s,%s) ON CONFLICT(project) DO UPDATE SET details=sync_state.details||excluded.details,updated_at=clock_timestamp()', (PROJECT,Jsonb(details)))
     print(json.dumps({'project':PROJECT,'nodes':len(nodes),'edges':len(edges),'vectors':len(nodes)}),flush=True)
 
 
 if __name__=='__main__':
-    main()
+    import fcntl
+    with open('/data/.code-import.lock','w') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        main()

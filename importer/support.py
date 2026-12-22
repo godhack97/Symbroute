@@ -33,7 +33,7 @@ def vector(values):
 
 def embed(texts):
     with httpx.Client(timeout=120) as client:
-        response=client.post(os.environ['EMBED_URL'],json={'inputs':['passage: '+t for t in texts]})
+        response=client.post(os.environ['EMBED_URL'],json={'inputs':['passage: '+t for t in texts],'truncate':True})
         response.raise_for_status()
         rows=response.json()
     if not isinstance(rows,list) or len(rows)!=len(texts):

@@ -19,6 +19,9 @@ fn yes() -> bool {
 fn auto() -> String {
     "auto".into()
 }
+fn all() -> String {
+    "all".into()
+}
 fn brief() -> String {
     "brief".into()
 }
@@ -27,6 +30,8 @@ fn brief() -> String {
 struct SearchArgs {
     project: String,
     query: String,
+    #[serde(default = "all")]
+    scope: String,
     #[serde(default = "five")]
     limit: i64,
     #[serde(default = "auto")]
@@ -89,6 +94,13 @@ impl Engine {
                 if !["brief", "full", "files"].contains(&a.detail.as_str()) {
                     bail!("detail must be brief, full or files");
                 }
+                if !["all", "code", "schema"].contains(&a.scope.as_str()) {
+                    bail!("scope must be all, code or schema");
+                }
+                if a.detail == "files" && a.scope == "schema" {
+                    bail!("detail=files requires code or all scope");
+                }
+                let scope = if a.detail == "files" { "code" } else { &a.scope };
                 let data = self
                     .search(
                         &a.project,
@@ -98,6 +110,7 @@ impl Engine {
                         a.cache,
                         &a.path,
                         a.diverse,
+                        scope,
                     )
                     .await?;
                 Ok(if a.detail == "brief" {
@@ -113,7 +126,7 @@ impl Engine {
                     bail!("No arguments expected");
                 }
                 let c = self.pool.get().await?;
-                let rows=c.query("SELECT project,count(*) AS items,count(embedding) AS vectors FROM items WHERE status='active' AND kind='code' GROUP BY project ORDER BY project",&[]).await?;
+                let rows=c.query("SELECT project,count(*) AS items,count(embedding) AS vectors FROM items WHERE status='active' AND kind IN ('code','schema') GROUP BY project ORDER BY project",&[]).await?;
                 Ok(
                     json!({"projects":rows.iter().map(|r|json!({"project":r.get::<_,String>("project"),"items":r.get::<_,i64>("items"),"vectors":r.get::<_,i64>("vectors")})).collect::<Vec<_>>()}),
                 )
@@ -123,12 +136,12 @@ impl Engine {
                 project(&a.project)?;
                 let c = self.pool.get().await?;
                 let index=c.query_opt("SELECT project,updated_at::text AS updated_at,details FROM sync_state WHERE project=$1",&[&a.project]).await?.map(|r|json!({"project":r.get::<_,String>("project"),"updated_at":r.get::<_,String>("updated_at"),"details":r.get::<_,Value>("details")}));
-                let counts=c.query("SELECT kind,count(*) AS total,count(embedding) AS vectors FROM items WHERE project=$1 AND status='active' AND kind='code' GROUP BY kind",&[&a.project]).await?.iter().map(|r|json!({"kind":r.get::<_,String>("kind"),"total":r.get::<_,i64>("total"),"vectors":r.get::<_,i64>("vectors")})).collect::<Vec<_>>();
+                let counts=c.query("SELECT kind,count(*) AS total,count(embedding) AS vectors FROM items WHERE project=$1 AND status='active' AND kind IN ('code','schema') GROUP BY kind",&[&a.project]).await?.iter().map(|r|json!({"kind":r.get::<_,String>("kind"),"total":r.get::<_,i64>("total"),"vectors":r.get::<_,i64>("vectors")})).collect::<Vec<_>>();
                 let edges: i64 = c
                     .query_one("SELECT count(*) FROM edges WHERE project=$1", &[&a.project])
                     .await?
                     .get(0);
-                let hubs=c.query("WITH endpoints AS(SELECT source AS id FROM edges WHERE project=$1 UNION ALL SELECT target FROM edges WHERE project=$1) SELECT i.id,i.title,i.attrs,count(*) AS degree FROM endpoints e JOIN items i ON i.id=e.id WHERE i.project=$1 AND i.kind='code' AND i.status='active' GROUP BY i.id,i.title,i.attrs ORDER BY degree DESC,i.id LIMIT 12",&[&a.project]).await?.iter().map(|r|json!({"id":r.get::<_,String>("id"),"title":r.get::<_,String>("title"),"attrs":r.get::<_,Value>("attrs"),"degree":r.get::<_,i64>("degree")})).collect::<Vec<_>>();
+                let hubs=c.query("WITH endpoints AS(SELECT source AS id FROM edges WHERE project=$1 UNION ALL SELECT target FROM edges WHERE project=$1) SELECT i.id,i.title,i.attrs,count(*) AS degree FROM endpoints e JOIN items i ON i.id=e.id WHERE i.project=$1 AND i.kind IN ('code','schema') AND i.status='active' GROUP BY i.id,i.title,i.attrs ORDER BY degree DESC,i.id LIMIT 12",&[&a.project]).await?.iter().map(|r|json!({"id":r.get::<_,String>("id"),"title":r.get::<_,String>("title"),"attrs":r.get::<_,Value>("attrs"),"degree":r.get::<_,i64>("degree")})).collect::<Vec<_>>();
                 Ok(
                     json!({"project":a.project,"model":engine::MODEL,"dimensions":384,"index":index,"counts":counts,"edges":edges,"hubs":hubs}),
                 )
@@ -140,7 +153,7 @@ impl Engine {
                     return Ok(json!({"item":null}));
                 };
                 let c = self.pool.get().await?;
-                let item=c.query_opt("SELECT id,kind,title,body,attrs,status,version,updated_at::text AS updated_at FROM items WHERE project=$1 AND id=$2 AND kind='code' AND status='active'",&[&a.project,&id]).await?.map(|r|json!({"id":r.get::<_,String>("id"),"kind":r.get::<_,String>("kind"),"title":r.get::<_,String>("title"),"body":r.get::<_,String>("body"),"attrs":r.get::<_,Value>("attrs"),"status":r.get::<_,String>("status"),"version":r.get::<_,i32>("version"),"updated_at":r.get::<_,String>("updated_at")}));
+                let item=c.query_opt("SELECT id,kind,title,body,attrs,status,version,updated_at::text AS updated_at FROM items WHERE project=$1 AND id=$2 AND kind IN ('code','schema') AND status='active'",&[&a.project,&id]).await?.map(|r|json!({"id":r.get::<_,String>("id"),"kind":r.get::<_,String>("kind"),"title":r.get::<_,String>("title"),"body":r.get::<_,String>("body"),"attrs":r.get::<_,Value>("attrs"),"status":r.get::<_,String>("status"),"version":r.get::<_,i32>("version"),"updated_at":r.get::<_,String>("updated_at")}));
                 Ok(json!({"item":item}))
             }
             "symbroute_neighbors" => {
@@ -154,7 +167,7 @@ impl Engine {
                 let mut ids = HashSet::new();
                 let edges:Vec<Value>=edges.iter().map(|r|{let s:String=r.get("source");let t:String=r.get("target");ids.insert(s.clone());ids.insert(t.clone());json!({"project":a.project,"source":s,"target":t,"relation":r.get::<_,String>("relation"),"attrs":r.get::<_,Value>("attrs")})}).collect();
                 let ids: Vec<String> = ids.into_iter().collect();
-                let nodes=c.query("SELECT id,title,kind,attrs FROM items WHERE project=$1 AND kind='code' AND status='active' AND id=ANY($2)",&[&a.project,&ids]).await?.iter().map(|r|json!({"id":r.get::<_,String>("id"),"title":r.get::<_,String>("title"),"kind":r.get::<_,String>("kind"),"attrs":r.get::<_,Value>("attrs")})).collect::<Vec<_>>();
+                let nodes=c.query("SELECT id,title,kind,attrs FROM items WHERE project=$1 AND kind IN ('code','schema') AND status='active' AND id=ANY($2)",&[&a.project,&ids]).await?.iter().map(|r|json!({"id":r.get::<_,String>("id"),"title":r.get::<_,String>("title"),"kind":r.get::<_,String>("kind"),"attrs":r.get::<_,Value>("attrs")})).collect::<Vec<_>>();
                 Ok(json!({"edges":edges,"nodes":nodes}))
             }
             "symbroute_path" => {
@@ -168,7 +181,7 @@ impl Engine {
                 };
                 let c = self.pool.get().await?;
                 if source == target {
-                    let exists=c.query_opt("SELECT 1 FROM items WHERE project=$1 AND id=$2 AND kind='code' AND status='active'",&[&a.project,&source]).await?.is_some();
+                    let exists=c.query_opt("SELECT 1 FROM items WHERE project=$1 AND id=$2 AND kind IN ('code','schema') AND status='active'",&[&a.project,&source]).await?.is_some();
                     return Ok(
                         json!({"found":exists,"path":if exists{vec![source]}else{Vec::new()},"edges":[]}),
                     );
@@ -215,7 +228,7 @@ impl Engine {
                 while at != source {
                     let (prev, e) = parent.get(&at).unwrap();
                     edges.push(
-                        json!({"source":prev,"target":at,"relation":e.relation,"attrs":e.attrs}),
+                        json!({"source":e.source,"target":e.target,"traversal_from":prev,"traversal_to":at,"relation":e.relation,"attrs":e.attrs}),
                     );
                     at = prev.clone();
                     path.push(at.clone());

@@ -14,5 +14,6 @@ jobs:
       - run: docker compose up -d --wait db
       - run: docker compose -f compose.build.yml build api importer
       - run: docker compose --profile tools run --rm --no-deps --entrypoint python importer /service/tests/blackbox.py
+      - run: docker compose --profile tools run --rm --no-deps --entrypoint python importer /service/tests/schema_checks.py
       - if: always()
         run: docker compose down -v

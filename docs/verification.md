@@ -26,3 +26,21 @@ Verified from the separate Symbroute source tree before publication:
 
 The GitHub Actions workflow is configured to repeat build and disposable-database
 checks after publication; it has not yet run on GitHub at packaging time.
+
+
+## Schema search verification (0.2.0)
+
+Both updated Docker targets built with locked Cargo dependencies. The previous
+native MCP black-box suite passed. New tests created disposable source/index
+PostgreSQL databases and a role without SELECT on application tables. Catalog
+extraction succeeded while access to application rows failed; sentinel strings
+from row values, defaults, comments and routine bodies never appeared in the
+snapshot or index. Tested tables/views, columns, PK/FK constraints and indexes,
+static SQL literal references with source-comment exclusion, scoped exact/semantic
+retrieval, mixed results, brief handles and file-only code projection. Repeated
+code imports preserved schema nodes/metadata; schema refresh removed a dropped
+table and its edges. No dangling endpoints remained. Undirected graph paths retain
+the stored edge direction and expose traversal_from/traversal_to separately.
+
+These checks establish functional behavior and data selection boundaries, not
+exhaustive SQL parsing coverage or general semantic relevance across databases.

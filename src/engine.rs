@@ -104,6 +104,15 @@ impl Node {
             similarity: None,
         }
     }
+    pub fn matches(&self, scope: &str, path: &str) -> bool {
+        (scope == "all" || self.kind == scope) && self.source().starts_with(path)
+    }
+    pub fn diversity_key(&self) -> String {
+        if self.kind == "schema" {
+            let object = self.attrs["table"].as_str().or_else(|| self.attrs["name"].as_str()).unwrap_or(&self.id);
+            format!("schema:{}:{}:{}",self.attrs["database"],self.attrs["schema"],object)
+        } else if self.source().is_empty() { self.id.clone() } else { self.source().into() }
+    }
     pub fn source(&self) -> &str {
         self.attrs["source_file"].as_str().unwrap_or("")
     }
@@ -134,7 +143,7 @@ impl Snapshot {
             .await?
             .map(|r| r.get::<_, String>("revision"))
             .unwrap_or("unversioned".into());
-        let rows=tx.query("SELECT id,kind,title,body,attrs,version,embedding::text AS vector FROM items WHERE project=$1 AND kind='code' AND status='active' ORDER BY id LIMIT 30001",&[&project]).await?;
+        let rows=tx.query("SELECT id,kind,title,body,attrs,version,embedding::text AS vector FROM items WHERE project=$1 AND kind IN ('code','schema') AND status='active' ORDER BY id LIMIT 30001",&[&project]).await?;
         if rows.len()
             > std::env::var("SYMBROUTE_SNAPSHOT_MAX_NODES")
                 .ok()
@@ -171,13 +180,20 @@ impl Snapshot {
                 bail!("Node handle collision");
             }
             exact.entry(symbol(&node.title)).or_default().push(i);
+            if node.kind == "schema" {
+                for key in ["name", "qualified_name"] {
+                    if let Some(name) = node.attrs[key].as_str() {
+                        exact.entry(symbol(name)).or_default().push(i);
+                    }
+                }
+            }
             if !node.source().is_empty() {
                 exact
                     .entry(node.source().to_lowercase())
                     .or_default()
                     .push(i);
             }
-            for token in tokens(&format!("{} {}", node.title, node.source())) {
+            for token in tokens(&format!("{} {} {}", node.title, node.source(), if node.kind == "schema" { &node.body } else { "" })) {
                 lexical.entry(token).or_default().insert(i);
             }
             size += node.body.len() * 2 + node.source().len() * 2 + 1024 + 384 * 4;
@@ -195,11 +211,11 @@ impl Snapshot {
             size,
         })
     }
-    pub fn exact(&self, query: &str, path: &str, limit: usize) -> Vec<Node> {
+    pub fn exact(&self, query: &str, path: &str, limit: usize, scope: &str) -> Vec<Node> {
         let mut found = self.exact.get(&symbol(query)).cloned().unwrap_or_default();
         found.sort_unstable();
         found.dedup();
-        found.retain(|i| self.nodes[*i].source().starts_with(path));
+        found.retain(|i| self.nodes[*i].matches(scope, path));
         found.sort_by_key(|i| {
             let n = &self.nodes[*i];
             (
@@ -221,12 +237,13 @@ impl Snapshot {
         path: &str,
         limit: usize,
         diverse: bool,
+        scope: &str,
     ) -> Vec<Node> {
         let mut ranked: Vec<(usize, f32)> = self
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.source().starts_with(path))
+            .filter(|(_, n)| n.matches(scope, path))
             .map(|(i, _)| {
                 let mut a = 0.0f32;
                 let mut b = 0.0f32;
@@ -260,7 +277,7 @@ impl Snapshot {
         let mut lex: Vec<usize> = hits
             .unwrap_or_default()
             .into_iter()
-            .filter(|i| self.nodes[*i].source().starts_with(path))
+            .filter(|i| self.nodes[*i].matches(scope, path))
             .collect();
         lex.sort_by_key(|i| {
             (
@@ -282,24 +299,31 @@ impl Snapshot {
         let mut result = Vec::new();
         for i in indexes {
             let n = &self.nodes[i];
-            let key = if n.source().is_empty() {
-                &n.id
-            } else {
-                n.source()
-            };
-            if diverse && !seen.insert(key.to_string()) {
+            if diverse && !seen.insert(n.diversity_key()) {
                 continue;
             }
             let mut n = n.clone();
             n.score = Some((scores[&i] * 1e6).round() / 1e6);
             n.similarity = sims.get(&i).map(|s| (*s as f64 * 1e5).round() / 1e5);
             result.push(n);
-            if result.len() == limit {
-                break;
-            }
         }
-        result
+        select_domains(result,limit,scope)
     }
+}
+// Give each requested domain a share of the result budget; rank within each domain.
+fn select_domains(nodes: Vec<Node>, limit: usize, scope: &str) -> Vec<Node> {
+    if scope != "all" { return nodes.into_iter().take(limit).collect(); }
+    let mut code = nodes.iter().filter(|n| n.kind == "code");
+    let mut schema = nodes.iter().filter(|n| n.kind == "schema");
+    let mut result = Vec::new();
+    while result.len() < limit {
+        let a = code.next();
+        let b = schema.next();
+        if a.is_none() && b.is_none() { break; }
+        if let Some(n) = a { result.push(n.clone()); }
+        if result.len() < limit { if let Some(n) = b { result.push(n.clone()); } }
+    }
+    result
 }
 pub struct Engine {
     pub pool: Pool,
@@ -466,6 +490,7 @@ impl Engine {
         cache: bool,
         path: &str,
         diverse: bool,
+        scope: &str,
     ) -> Result<Value> {
         validate(project, query, path)?;
         let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -473,25 +498,25 @@ impl Engine {
             Ok(s) => s,
             Err(e) if e.to_string() == "snapshot-too-large" => {
                 return self
-                    .sql_search(project, &query, limit, mode, cache, path, diverse)
+                    .sql_search(project, &query, limit, mode, cache, path, diverse, scope)
                     .await
             }
             Err(e) => return Err(e),
         };
         let exact = if mode != "semantic" {
-            snapshot.exact(&query, path, limit)
+            snapshot.exact(&query, path, limit, scope)
         } else {
             Vec::new()
         };
         let (via, rows) = if !exact.is_empty() || mode == "exact" {
             ("exact", exact)
-        } else if !snapshot.nodes.iter().any(|n| n.source().starts_with(path)) {
+        } else if !snapshot.nodes.iter().any(|n| n.matches(scope, path)) {
             ("semantic", Vec::new())
         } else {
             let (v, hit) = self.query_vector(&query, cache).await?;
             (
                 if hit { "cached" } else { "semantic" },
-                snapshot.search(&query, &v, path, limit, diverse),
+                snapshot.search(&query, &v, path, limit, diverse, scope),
             )
         };
         Ok(json!({"project":project,"degraded":false,"model":MODEL,"mode":via,"results":rows}))
@@ -505,10 +530,12 @@ impl Engine {
         cache: bool,
         path: &str,
         diverse: bool,
+        scope: &str,
     ) -> Result<Value> {
         let client = self.pool.get().await?;
-        if mode == "exact" {
-            let rows=client.query("SELECT id,kind,title,body,attrs,version FROM items WHERE project=$1 AND kind='code' AND status='active' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND (lower(regexp_replace(title,'\\(\\)$',''))=$3 OR lower(attrs->>'source_file')=$4) ORDER BY id LIMIT $5",&[&project,&path,&symbol(query),&query.to_lowercase(),&(limit as i64)]).await?;
+        let kinds: Vec<&str> = if scope == "all" { vec!["code", "schema"] } else { vec![scope] };
+        if mode != "semantic" {
+            let rows=client.query("SELECT id,kind,title,body,attrs,version FROM items WHERE project=$1 AND kind=ANY($6) AND status='active' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND (lower(regexp_replace(title,'\\(\\)$',''))=$3 OR lower(attrs->>'source_file')=$4 OR lower(attrs->>'name')=$3 OR lower(attrs->>'qualified_name')=$3) ORDER BY id LIMIT $5",&[&project,&path,&symbol(query),&query.to_lowercase(),&(limit as i64),&kinds]).await?;
             let nodes: Vec<_> = rows
                 .iter()
                 .map(|r| {
@@ -517,17 +544,17 @@ impl Engine {
                     n
                 })
                 .collect();
-            return Ok(
-                json!({"project":project,"degraded":false,"model":MODEL,"mode":"exact","results":nodes}),
-            );
+            if !nodes.is_empty() || mode == "exact" {
+                return Ok(json!({"project":project,"degraded":false,"model":MODEL,"mode":"exact","results":nodes}));
+            }
         }
         let (v, hit) = self.query_vector(query, cache).await?;
         let vector = format!(
             "[{}]",
             v.iter().map(f32::to_string).collect::<Vec<_>>().join(",")
         );
-        let semantic=client.query("SELECT id,1-(embedding <=> $3::text::vector) AS similarity FROM items WHERE project=$1 AND kind='code' AND status='active' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND embedding IS NOT NULL ORDER BY (embedding <=> $3::text::vector)+0.0 LIMIT 100",&[&project,&path,&vector]).await?;
-        let lexical=client.query("WITH matches AS MATERIALIZED(SELECT id FROM items WHERE project=$1 AND status='active' AND kind='code' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND to_tsvector('simple',title||' '||body) @@ plainto_tsquery('simple',$3) UNION SELECT id FROM items WHERE project=$1 AND status='active' AND kind='code' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND title ILIKE $4) SELECT i.id FROM items i JOIN matches m ON m.id=i.id WHERE i.project=$1 ORDER BY ts_rank_cd(to_tsvector('simple',i.title||' '||i.body),plainto_tsquery('simple',$3)) DESC LIMIT 100",&[&project,&path,&query,&format!("%{query}%")]).await?;
+        let semantic=client.query("SELECT id,1-(embedding <=> $3::text::vector) AS similarity FROM items WHERE project=$1 AND kind=ANY($4) AND status='active' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND embedding IS NOT NULL ORDER BY (embedding <=> $3::text::vector)+0.0 LIMIT 100",&[&project,&path,&vector,&kinds]).await?;
+        let lexical=client.query("WITH matches AS MATERIALIZED(SELECT id FROM items WHERE project=$1 AND status='active' AND kind=ANY($5) AND starts_with(coalesce(attrs->>'source_file',''),$2) AND to_tsvector('simple',title||' '||body) @@ plainto_tsquery('simple',$3) UNION SELECT id FROM items WHERE project=$1 AND status='active' AND kind=ANY($5) AND starts_with(coalesce(attrs->>'source_file',''),$2) AND title ILIKE $4) SELECT i.id FROM items i JOIN matches m ON m.id=i.id WHERE i.project=$1 ORDER BY ts_rank_cd(to_tsvector('simple',i.title||' '||i.body),plainto_tsquery('simple',$3)) DESC LIMIT 100",&[&project,&path,&query,&format!("%{query}%"),&kinds]).await?;
         let mut scores: HashMap<String, f64> = HashMap::new();
         let mut sims = HashMap::new();
         for (i, r) in semantic.iter().enumerate() {
@@ -539,7 +566,7 @@ impl Engine {
             *scores.entry(r.get("id")).or_default() += 1.0 / (61 + i) as f64;
         }
         let ids: Vec<String> = scores.keys().cloned().collect();
-        let mut nodes:Vec<Node>=client.query("SELECT id,kind,title,body,attrs,version FROM items WHERE project=$1 AND id=ANY($2) AND kind='code' AND status='active'",&[&project,&ids]).await?.iter().map(Node::from_row).collect();
+        let mut nodes:Vec<Node>=client.query("SELECT id,kind,title,body,attrs,version FROM items WHERE project=$1 AND id=ANY($2) AND kind IN ('code','schema') AND status='active'",&[&project,&ids]).await?.iter().map(Node::from_row).collect();
         nodes.sort_by(|a, b| {
             scores[&b.id]
                 .total_cmp(&scores[&a.id])
@@ -547,14 +574,9 @@ impl Engine {
         });
         let mut seen = HashSet::new();
         nodes.retain(|n| {
-            !diverse
-                || seen.insert(if n.source().is_empty() {
-                    n.id.clone()
-                } else {
-                    n.source().into()
-                })
+            !diverse || seen.insert(n.diversity_key())
         });
-        nodes.truncate(limit);
+        let mut nodes = select_domains(nodes,limit,scope);
         for n in &mut nodes {
             n.handle = n.id.clone();
             n.score = Some(scores[&n.id]);
@@ -569,6 +591,7 @@ pub fn files(data: &Value) -> Value {
     let mut paths: Vec<&str> = Vec::new();
     if let Some(rows) = data["results"].as_array() {
         for n in rows {
+            if n["kind"] != "code" { continue; }
             if let Some(source) = n["attrs"]["source_file"].as_str().filter(|s| !s.is_empty()) {
                 if !paths.contains(&source) {
                     paths.push(source);
@@ -580,8 +603,13 @@ pub fn files(data: &Value) -> Value {
 }
 pub fn brief(data: &Value) -> Value {
     let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut schema = Vec::new();
     if let Some(rows) = data["results"].as_array() {
         for n in rows {
+            if n["kind"] == "schema" {
+                schema.push(json!([n["handle"].as_str().unwrap_or(n["id"].as_str().unwrap_or("")), n["attrs"]["object_type"], n["attrs"]["qualified_name"]]));
+                continue;
+            }
             let source = n["attrs"]["source_file"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -600,5 +628,7 @@ pub fn brief(data: &Value) -> Value {
             }
         }
     }
-    json!({"via":data["mode"],"files":groups})
+    let mut result = json!({"via":data["mode"],"files":groups});
+    if !schema.is_empty() { result["schema"] = json!(schema); }
+    result
 }

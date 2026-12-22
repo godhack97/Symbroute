@@ -33,10 +33,18 @@ services:
     build:
       context: .
       target: api
-    env_file: .env
     environment:
+      DATABASE_URL: ${DATABASE_URL:?Run python3 scripts/init_env.py}
+      SYMBROUTE_API_KEY: ${SYMBROUTE_API_KEY:?Run python3 scripts/init_env.py}
+      EMBED_URL: ${EMBED_URL:-http://embedder:80/embed}
+      SYMBROUTE_ALLOWED_ORIGINS: ${SYMBROUTE_ALLOWED_ORIGINS:-}
       SYMBROUTE_ALLOWED_HOSTS: ${SYMBROUTE_ALLOWED_HOSTS:-localhost,127.0.0.1,api}
     ports: [127.0.0.1:7781:7781]
+    healthcheck:
+      test: [CMD, symbroute, --healthcheck]
+      interval: 15s
+      retries: 5
+      start_period: 15s
     depends_on:
       db: {condition: service_healthy}
       embedder: {condition: service_healthy}

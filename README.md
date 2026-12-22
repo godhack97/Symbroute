@@ -96,6 +96,13 @@ A connector is not automatically registered in an existing assistant session.
 - `symbroute_neighbors`: incoming/outgoing relations with confidence metadata.
 - `symbroute_path`: an undirected dependency path, up to eight hops.
 
+`scope="all"` searches code and database structure;
+`scope="code"` and `scope="schema"` restrict the domain. For semantic `all` queries, eligible code
+and schema candidates alternate within the total result limit, starting with code;
+exact matches retain exact-only behavior. Schema diversity groups by table. `detail="files"` always
+searches code and rejects `scope="schema"`. Brief results add `schema` rows
+`[handle, object_type, qualified_name]` when database objects are found.
+
 All six tools are read-only. Project is always explicit; handles are interpreted
 inside that project. Edges may be inferred by the extractor; they are evidence of
 structure, not a proof of runtime behavior. Agent memory is outside this service.
@@ -104,7 +111,7 @@ Search arguments:
 
 ```text
 project, query, limit=5, mode="auto", detail="brief",
-cache=true, path="", diverse=true
+cache=true, path="", diverse=true, scope="all"
 ```
 
 `auto` resolves exact symbols/paths without calling the model, otherwise performs
@@ -196,3 +203,69 @@ runtime and MCP interface are Rust; the optional AST importer uses
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Dependency and model
 licenses remain their respective owners'.
+
+
+## PostgreSQL schema search (0.2)
+
+Index database structure alongside code, without ingesting application rows.
+The extractor reads fixed PostgreSQL catalog queries in a read-only repeatable-read
+transaction. It records tables/views, columns and types/nullability, declared
+keys/constraints, index column metadata, and routine signatures. It deliberately
+omits row values, defaults, check/index expressions, comments, view definitions,
+routine bodies and sample records. This is not a database backup or live SQL tool.
+
+Add these settings to your local `.env` for the importer:
+
+```dotenv
+SOURCE_DATABASE_URL=postgresql://catalog_reader:REPLACE_WITH_PASSWORD@database-host/project
+SYMBROUTE_SOURCE_SCHEMAS=public
+SYMBROUTE_DATABASE=main
+```
+
+Use a dedicated source account with CONNECT and catalog visibility, without SELECT
+on application tables. Supply TLS options in its DSN when appropriate. The source
+DSN is used by the importer, not required by the API. Only explicitly allowed schema
+names are read. Column names may themselves reveal implementation details; this
+metadata index remains subject to your project's access policy.
+
+```sh
+# First index code, then metadata and static SQL references.
+docker compose --profile tools run --rm --build importer
+docker compose --profile tools run --rm importer python schema_index.py
+```
+
+Alternatively set `SYMBROUTE_SCHEMA_JSON` to an offline catalog snapshot path
+accessible inside the importer. Its format is the JSON output of
+`importer/catalog.sql`; capture it inside a read-only transaction. Only use trusted
+snapshots. Mount it explicitly read-only; it is not included in this repository.
+
+```json
+{"project":"example","query":"user authentication","scope":"all","detail":"brief"}
+```
+
+Use `scope="schema", mode="exact"` with `public.users` or `users` to get table
+metadata, then get/neighbors/path to inspect columns, foreign keys and referencing
+code files. FK edges are marked `declared` from catalog metadata. Code-to-table
+links are marked `inferred` from static SQL literals parsed out of JS/TS/Python
+syntax trees (or SQL files); comments are skipped. These links do not prove runtime
+execution. Dynamic SQL, ORM-generated queries, CTE shadowing, external database
+selection and quoted/escaped string composition can be missing or ambiguous.
+Never treat inferred references as an exhaustive usage audit.
+
+Run schema import again after DDL or code changes. Publication replaces only that
+project/database's schema nodes, deletes obsolete relations, and advances index
+freshness atomically. Code import preserves schema nodes and live cross-domain
+edges. Inferred references should be rebuilt after code import. There is no
+automatic CDC or live-row freshness guarantee. Existing rows remain authoritative
+in the source database; this service does not answer live account/session status.
+
+Integration verification (no real application records required):
+
+```sh
+docker compose --profile tools run --rm --build --entrypoint python importer /service/tests/schema_checks.py
+```
+
+The test uses temporary source/index databases, a source account that cannot read
+application rows, and sentinel values in rows/defaults/comments/routine bodies.
+It checks that none reach the index, plus catalog relationships, code links,
+scoped search, dropped-object cleanup and preservation across repeated imports.
