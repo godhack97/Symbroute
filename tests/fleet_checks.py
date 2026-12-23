@@ -12,6 +12,7 @@ class FleetChecks(unittest.TestCase):
    (root/'index.php').write_text('<?php function front() {}')
    (root/'api').mkdir();(root/'api.php').write_text('<?php function api() {}');(root/'api/route.php').write_text('<?php function route() {}')
    (root/'local/auth.php').write_text('<?php function login() {}')
+   (root/'local/вход.php').write_text('<?php function login_unicode() {}')
    (root/'bitrix/modules/core/core.php').write_text('<?php function unwanted() {}')
    (root/'bitrix/.settings.php').write_text("<?php return ['password'=>'PRIVATE_SECRET'];")
    (root/'.env').write_text('PRIVATE_ENV_VALUE')
@@ -20,7 +21,7 @@ class FleetChecks(unittest.TestCase):
    work=Path(tmp)/'work';work.mkdir()
    with patch.object(manager.os,'chown',lambda *a:None):
     stage,manifest=manager.collect({'project':'fixture','root':str(root),'alias':'local'},work)
-   self.assertEqual(manifest['files'],4);self.assertEqual({str(p.relative_to(stage)) for p in stage.rglob('*') if p.is_file()},{'index.php','api.php','api/route.php','local/auth.php','.symbroute-manifest.json'})
+   self.assertEqual(manifest['files'],5);self.assertEqual({str(p.relative_to(stage)) for p in stage.rglob('*') if p.is_file()},{'index.php','api.php','api/route.php','local/auth.php','local/вход.php','.symbroute-manifest.json'})
    self.assertNotIn('PRIVATE_',''.join(p.read_text() for p in stage.rglob('*') if p.is_file()))
  def test_content_only_root_is_not_indexed(self):
   with tempfile.TemporaryDirectory() as tmp:
@@ -46,5 +47,13 @@ class FleetChecks(unittest.TestCase):
    with patch.object(manager.os,'chown',lambda *a:None),patch.object(manager,'BASE',base),patch.object(manager,'save_state',lambda *a:None),patch.object(manager,'run_import',side_effect=RuntimeError('test_import_failure')):
     with self.assertRaisesRegex(RuntimeError,'test_import_failure'):manager.process(p,{}, {})
    self.assertEqual((home/'source'/'old.php').read_text(),'previous source');self.assertFalse((home/'source'/'new.php').exists())
+
+ def test_local_prepare_failure_keeps_previous_source(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   base=Path(tmp);home=base/'projects'/'fixture';(home/'source').mkdir(parents=True);(home/'source'/'old.go').write_text('previous')
+   p={'project':'fixture','root':str(home/'incoming'),'alias':'local','prepare_source':[sys.executable,'-c','raise SystemExit(7)']}
+   with patch.object(manager,'BASE',base),patch.object(manager,'save_state',lambda *a:None):
+    with self.assertRaisesRegex(RuntimeError,'prepare_source_failed'):manager.process(p,{}, {})
+   self.assertEqual((home/'source'/'old.go').read_text(),'previous')
 
 if __name__=='__main__':unittest.main()

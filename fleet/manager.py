@@ -136,13 +136,19 @@ def schema_capture(project,home):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 def config_hash(project):
-    fields=('alias','root','schema_mode','schema_container','schema_package','php','domains','max_files','max_bytes','max_file_bytes')
+    fields=('alias','root','schema_mode','schema_container','schema_package','php','domains','max_files','max_bytes','max_file_bytes','prepare_source')
     return hashlib.sha256(json.dumps({k:project.get(k) for k in fields},sort_keys=True).encode()).hexdigest()
 
 def process(project,state,config):
     if shutil.disk_usage(BASE).free<int(config.get('min_free_bytes',8*1024**3)):raise RuntimeError('central_disk_budget_low')
     slug=project['project'];home=BASE/'projects'/slug;home.mkdir(parents=True,exist_ok=True)
     state.update({'status':'running','last_attempt':time.time()});save_state(config,slug,state)
+    # Optional root-owned local adapter, never accepted through the search API.
+    if project.get('prepare_source'):
+        command=project['prepare_source']
+        if project['alias']!='local' or not isinstance(command,list) or not command or not all(isinstance(s,str) for s in command) or not Path(command[0]).is_absolute():raise RuntimeError('invalid_prepare_source')
+        result=subprocess.run(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
+        if result.returncode:raise RuntimeError('prepare_source_failed')
     with tempfile.TemporaryDirectory(dir=home,prefix='transfer-') as tmp:
         stage,manifest=collect(project,Path(tmp));changed=not (home/'source').is_dir() or state.get('code_sha256')!=manifest['sha256'] or state.get('domains')!=project.get('domains',[])
         if changed:

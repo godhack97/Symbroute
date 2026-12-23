@@ -50,6 +50,16 @@ queue wait, collection and indexing time; this is not a real-time filesystem wat
 Configuration changes bypass the normal delay. The existing active search index
 survives a failed transfer or import, with its earlier freshness timestamp.
 
+For a local service distributed as an archived release, an optional root-owned
+adapter can prepare a dedicated source mirror before collection. Set
+`prepare_source` to an argv array with an absolute executable path, for example
+`["/usr/bin/python3", "/srv/symbroute/prepare-service-source.py"]`, and `alias=local`.
+The adapter runs without a shell, has a two-minute timeout, and its output is not
+published. It must validate the release, reject unsafe archive members, exclude
+credentials, and atomically update only its dedicated mirror. A failed adapter
+leaves the previous index untouched. The private registry is trusted root-only
+configuration; this hook is never exposed through MCP.
+
 ## Source collection boundaries
 
 The collector runs standard-library Python 2.7 or 3 on the source host and streams
