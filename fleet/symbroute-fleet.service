@@ -1,0 +1,14 @@
+[Unit]
+Description=Refresh centrally hosted Symbroute project indexes
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/symbroute/fleet
+ExecStartPre=/usr/bin/python3 /srv/symbroute/fleet/manager.py --register
+ExecStart=/usr/bin/python3 /srv/symbroute/fleet/manager.py --max-projects 999
+TimeoutStartSec=12h
+Nice=15
+IOSchedulingClass=idle
+UMask=0077

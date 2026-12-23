@@ -60,6 +60,12 @@ try:
  start()
  init=rpc('initialize',{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'rust-test','version':'1'}})['result'];assert init['protocolVersion']=='2025-03-26'
  tools=rpc('tools/list',{})['result']['tools'];assert len(tools)==6 and all(t['annotations']['readOnlyHint'] for t in tools)
+ with app.db() as c:c.execute("INSERT INTO project_registry(project,status) VALUES('pending-fixture','{\"status\":\"pending\"}')")
+ projects=call('symbroute_projects',{})['projects']
+ assert any(p['project']=='pending-fixture' and p['items']==0 and p['state']['status']=='pending' for p in projects)
+ with app.db() as c:c.execute("UPDATE project_registry SET settings='{\"domains\":[\"alias.example.test\"]}' WHERE project='pending-fixture'")
+ filtered=call('symbroute_projects',{'query':'alias.example'})['projects'];assert len(filtered)==1 and filtered[0]['project']=='pending-fixture' and 'source' not in filtered[0]
+ assert call('symbroute_projects',{'query':'pending','detail':'full'})['projects'][0]['source']['domains']==['alias.example.test']
  assert rpc('initialize',{})['error']['code']==-32602
  assert client.post(url,headers={'Host':'evil.example'},json={}).status_code==421
  assert client.post(url,headers={'Origin':'https://evil.example'},json={}).status_code==403

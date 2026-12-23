@@ -259,7 +259,11 @@ impl Snapshot {
             })
             .collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        ranked.truncate(100);
+        let mut dense_counts: HashMap<String,usize> = HashMap::new();
+        ranked.retain(|(i,_)| {
+            let count=dense_counts.entry(self.nodes[*i].kind.clone()).or_default();
+            *count+=1;*count<=100
+        });
         let sims: HashMap<usize, f32> = ranked.iter().copied().collect();
         let mut scores: HashMap<usize, f64> = ranked
             .iter()
@@ -286,7 +290,11 @@ impl Snapshot {
                 self.nodes[*i].id.clone(),
             )
         });
-        for (rank, i) in lex.into_iter().take(100).enumerate() {
+        let mut lexical_counts: HashMap<String,usize> = HashMap::new();
+        for (rank, i) in lex.into_iter().filter(|i| {
+            let count=lexical_counts.entry(self.nodes[*i].kind.clone()).or_default();
+            *count+=1;*count<=100
+        }).enumerate() {
             *scores.entry(i).or_default() += 1.0 / (61 + rank) as f64;
         }
         let mut indexes: Vec<usize> = scores.keys().copied().collect();
@@ -401,7 +409,15 @@ impl Engine {
             .collect();
         for (p, rev) in current {
             if states.get(&p).map(String::as_str).unwrap_or("unversioned") != rev {
-                self.load(&p).await?;
+                if !states.contains_key(&p) {
+                    self.snapshots.lock().pop(&p);
+                    continue;
+                }
+                match self.load(&p).await {
+                    Ok(_) => {},
+                    Err(e) if e.to_string() == "snapshot-too-large" => { self.snapshots.lock().pop(&p); },
+                    Err(e) => return Err(e),
+                }
             }
         }
         self.checked
@@ -553,8 +569,8 @@ impl Engine {
             "[{}]",
             v.iter().map(f32::to_string).collect::<Vec<_>>().join(",")
         );
-        let semantic=client.query("SELECT id,1-(embedding <=> $3::text::vector) AS similarity FROM items WHERE project=$1 AND kind=ANY($4) AND status='active' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND embedding IS NOT NULL ORDER BY (embedding <=> $3::text::vector)+0.0 LIMIT 100",&[&project,&path,&vector,&kinds]).await?;
-        let lexical=client.query("WITH matches AS MATERIALIZED(SELECT id FROM items WHERE project=$1 AND status='active' AND kind=ANY($5) AND starts_with(coalesce(attrs->>'source_file',''),$2) AND to_tsvector('simple',title||' '||body) @@ plainto_tsquery('simple',$3) UNION SELECT id FROM items WHERE project=$1 AND status='active' AND kind=ANY($5) AND starts_with(coalesce(attrs->>'source_file',''),$2) AND title ILIKE $4) SELECT i.id FROM items i JOIN matches m ON m.id=i.id WHERE i.project=$1 ORDER BY ts_rank_cd(to_tsvector('simple',i.title||' '||i.body),plainto_tsquery('simple',$3)) DESC LIMIT 100",&[&project,&path,&query,&format!("%{query}%"),&kinds]).await?;
+        let semantic=client.query("SELECT candidate.id,candidate.similarity FROM unnest($4::text[]) AS domain(kind) CROSS JOIN LATERAL (SELECT id,1-(embedding <=> $3::text::vector) AS similarity FROM items WHERE project=$1 AND kind=domain.kind AND status='active' AND starts_with(coalesce(attrs->>'source_file',''),$2) AND embedding IS NOT NULL ORDER BY (embedding <=> $3::text::vector)+0.0,id LIMIT 100) AS candidate ORDER BY candidate.similarity DESC,candidate.id",&[&project,&path,&vector,&kinds]).await?;
+        let lexical=client.query("WITH matches AS MATERIALIZED(SELECT id FROM items WHERE project=$1 AND status='active' AND kind=ANY($5) AND starts_with(coalesce(attrs->>'source_file',''),$2) AND to_tsvector('simple',title||' '||body) @@ plainto_tsquery('simple',$3) UNION SELECT id FROM items WHERE project=$1 AND status='active' AND kind=ANY($5) AND starts_with(coalesce(attrs->>'source_file',''),$2) AND title ILIKE $4) , scores AS MATERIALIZED(SELECT i.id,i.kind,ts_rank_cd(to_tsvector('simple',i.title||' '||i.body),plainto_tsquery('simple',$3)) AS score FROM items i JOIN matches m ON m.id=i.id WHERE i.project=$1), ranked AS(SELECT id,score,row_number() OVER(PARTITION BY kind ORDER BY score DESC,id) AS position FROM scores) SELECT id FROM ranked WHERE position<=100 ORDER BY score DESC,id",&[&project,&path,&query,&format!("%{query}%"),&kinds]).await?;
         let mut scores: HashMap<String, f64> = HashMap::new();
         let mut sims = HashMap::new();
         for (i, r) in semantic.iter().enumerate() {

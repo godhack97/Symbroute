@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from importlib.metadata import version
 from collections import defaultdict
 from pathlib import Path
@@ -24,6 +25,16 @@ def main():
     data = json.loads((OUT/'graph.json').read_text())
     nodes = data['nodes']
     edges = data.get('links',data.get('edges',[]))
+    manifest_path=ROOT/'.symbroute-manifest.json'
+    manifest=json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    represented={str(n.get('source_file','')).replace(str(ROOT)+'/', '') for n in nodes}
+    if manifest:
+        # Curated HTML/CSS and symbol-less files must still be discoverable by path.
+        for path in sorted(ROOT.rglob('*')):
+            if not path.is_file() or path.is_symlink() or path.name.startswith('.'):continue
+            source=str(path.relative_to(ROOT))
+            if source not in represented:
+                nodes.append({'id':'file:'+source,'label':path.name,'source_file':source,'source_location':'L1','type':'file'})
     if not nodes:
         raise RuntimeError('Empty graph; previous index preserved')
     adjacent = defaultdict(list)
@@ -66,6 +77,7 @@ def main():
             for fingerprint,embedding in zip(batch,embeddings):
                 cache[fingerprint] = vector(embedding)
                 conn.execute('INSERT INTO embedding_cache VALUES(%s,%s::vector) ON CONFLICT DO NOTHING',(fingerprint,cache[fingerprint]))
+        time.sleep(min(1,max(0,int(os.environ.get('SYMBROUTE_IMPORT_PAUSE_MS','0'))/1000)))
         if start%200==0:
             print(f'Embedded {min(start+8,len(pending))}/{len(pending)}',flush=True)
     # All embeddings must exist before publishing the replacement code snapshot.
@@ -82,7 +94,7 @@ def main():
         conn.execute("DELETE FROM edges e WHERE project=%s AND (NOT EXISTS(SELECT 1 FROM items i WHERE i.project=e.project AND i.id=e.source) OR NOT EXISTS(SELECT 1 FROM items i WHERE i.project=e.project AND i.id=e.target))",(PROJECT,))
         details = {'nodes':len(nodes),'edges':len(edges),'vectors':len(nodes),'graphify_version':version('graphifyy'),
                    'model':'intfloat/multilingual-e5-small','dimensions':384,
-                   'source':{'type':'local-mounted-tree','root':'/source'}}
+                   'source':{'type':'local-mounted-tree','root':'/source',**manifest}}
         conn.execute('INSERT INTO sync_state(project,details) VALUES(%s,%s) ON CONFLICT(project) DO UPDATE SET details=sync_state.details||excluded.details,updated_at=clock_timestamp()', (PROJECT,Jsonb(details)))
     print(json.dumps({'project':PROJECT,'nodes':len(nodes),'edges':len(edges),'vectors':len(nodes)}),flush=True)
 

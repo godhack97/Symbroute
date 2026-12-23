@@ -8,3 +8,9 @@
 *.dump
 __pycache__/
 *.pyc
+
+/fleet/projects.json
+/fleet/projects/
+/fleet/status/
+/fleet/*.log
+/fleet/.queue.lock

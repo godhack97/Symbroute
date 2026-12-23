@@ -22,3 +22,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
 CREATE TABLE IF NOT EXISTS embedding_cache (
  fingerprint text PRIMARY KEY, embedding vector(384) NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_registry (
+ project text PRIMARY KEY, settings jsonb NOT NULL DEFAULT '{}',
+ status jsonb NOT NULL DEFAULT '{}', updated_at timestamptz NOT NULL DEFAULT now()
+);

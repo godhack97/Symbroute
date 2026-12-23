@@ -47,6 +47,12 @@ struct SearchArgs {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProjectList {
+    #[serde(default)] query: String,
+    #[serde(default = "brief")] detail: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Project {
     project: String,
 }
@@ -122,14 +128,17 @@ impl Engine {
                 })
             }
             "symbroute_projects" => {
-                if !args.as_object().map(|o| o.is_empty()).unwrap_or(false) {
-                    bail!("No arguments expected");
-                }
+                let a: ProjectList = serde_json::from_value(args)?;
+                if a.query.len()>240 || !["brief","full"].contains(&a.detail.as_str()) { bail!("Use a short project query and brief/full detail"); }
                 let c = self.pool.get().await?;
-                let rows=c.query("SELECT project,count(*) AS items,count(embedding) AS vectors FROM items WHERE status='active' AND kind IN ('code','schema') GROUP BY project ORDER BY project",&[]).await?;
-                Ok(
-                    json!({"projects":rows.iter().map(|r|json!({"project":r.get::<_,String>("project"),"items":r.get::<_,i64>("items"),"vectors":r.get::<_,i64>("vectors")})).collect::<Vec<_>>()}),
-                )
+                let rows=c.query("WITH counts AS (SELECT project,count(*) AS items,count(embedding) AS vectors FROM items WHERE status='active' AND kind IN ('code','schema') GROUP BY project) SELECT coalesce(c.project,r.project) AS project,coalesce(c.items,0) AS items,coalesce(c.vectors,0) AS vectors,coalesce(s.details->'source',r.settings,'{}'::jsonb) AS source,coalesce(r.status,'{}'::jsonb) AS state FROM counts c FULL JOIN project_registry r ON r.project=c.project LEFT JOIN sync_state s ON s.project=coalesce(c.project,r.project) WHERE strpos(lower(coalesce(c.project,r.project)),lower($1))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(coalesce(r.settings->'domains','[]'::jsonb)) d WHERE strpos(lower(d),lower($1))>0) ORDER BY project",&[&a.query]).await?;
+                Ok(json!({"projects":rows.iter().map(|r| {
+                    let source: Value=r.get("source"); let state: Value=r.get("state");
+                    let mut row=json!({"project":r.get::<_,String>("project"),"items":r.get::<_,i64>("items"),"vectors":r.get::<_,i64>("vectors")});
+                    if a.detail=="full" { row["source"]=source; row["state"]=state; }
+                    else { row["state"]=json!({"status":state["status"],"schema_status":state["schema_status"]}); }
+                    row
+                }).collect::<Vec<_>>()}))
             }
             "symbroute_context" => {
                 let a: Project = serde_json::from_value(args)?;

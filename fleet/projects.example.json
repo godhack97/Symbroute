@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "runtime": {
+    "network": "symbroute_private",
+    "env_file": "/srv/symbroute/.env",
+    "importer_image": "symbroute-importer:local",
+    "index_db_container": "symbroute-db-1",
+    "index_db_user": "symbroute",
+    "index_db_name": "symbroute",
+    "import_memory": "1024m",
+    "min_free_bytes": 8589934592
+  },
+  "projects": [
+    {
+      "project": "example.com",
+      "alias": "example-ssh",
+      "root": "/var/www/example.com",
+      "domains": ["example.com", "www.example.com"],
+      "enabled": true,
+      "schema_mode": "php",
+      "interval_hours": 0.5
+    }
+  ]
+}

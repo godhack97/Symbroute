@@ -10,6 +10,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo check --locked
       - run: python3 -m compileall -q importer scripts tests
+      - run: python3 tests/fleet_checks.py
+      - run: python3 tests/php_config_checks.py
       - run: python3 scripts/init_env.py
       - run: docker compose up -d --wait db
       - run: docker compose -f compose.build.yml build api importer

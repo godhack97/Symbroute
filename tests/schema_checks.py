@@ -41,6 +41,10 @@ try:
  catalog=schema_index.read_catalog(dsn(source,role,password),['public'])
  assert sentinel not in json.dumps(catalog)
  assert len(catalog['tables'])==3 and any(c['name']=='password_hash' for c in catalog['columns'])
+ compact,compact_edges,_=schema_index.prepare(catalog,'main','tables')
+ assert len(compact)==4 and any(e[2]=='references_table' for e in compact_edges)
+ assert all(n[1]=='schema' for n in compact) and sentinel not in json.dumps(compact)
+ assert any(n[4].get('columns') and n[4].get('constraints') and n[4].get('indexes') for n in compact)
  assert any(c['type']=='f' for c in catalog['constraints'])
  print('PASS catalog-only source role: metadata visible, user rows/defaults/comments/bodies excluded',flush=True)
  os.environ['DATABASE_URL']=dsn(target);os.environ['EMBED_URL']=f'http://127.0.0.1:{fake.server_port}/embed'
@@ -92,6 +96,18 @@ export function updateLogin(name) {
  reverse=call('symbroute_path',{'project':'fixture','source':table['id'],'target':file_id})
  assert reverse['found'] and reverse['edges'][0]['source']==file_id and reverse['edges'][0]['target']==table['id']
  print('PASS schema exact/semantic scope, compact schema rows, code-only file output and cross-domain graph path',flush=True)
+ with support.db() as c:
+  for i in range(140):
+   c.execute("INSERT INTO items(project,id,kind,title,attrs,fingerprint,embedding) VALUES('fixture',%s,'code',%s,'{\"source_file\":\"noise.js\"}','noise',%s::vector)",('code:aaa-noise-'+str(i),'Distractor'+str(i)+'()',support.vector([1.0]+[0.0]*383)))
+  c.execute("UPDATE sync_state SET updated_at=clock_timestamp() WHERE project='fixture'")
+ deadline=time.monotonic()+10
+ while time.monotonic()<deadline:
+  if search('Distractor0','code',mode='exact',detail='full')['results']:break
+  time.sleep(.1)
+ crowded=search('user authentication','all',detail='full')['results']
+ assert {n['kind'] for n in crowded}=={'code','schema'},'Code candidates crowded out schema'
+ print('PASS schema domain survives more than 100 higher/tied code candidates in RAM',flush=True)
+
  process.terminate();process.wait(timeout=10)
  process=subprocess.Popen(['/usr/local/bin/symbroute'],env={**os.environ,'SYMBROUTE_PORT':str(port),'SYMBROUTE_SNAPSHOT_MAX_NODES':'1'},stdout=log,stderr=log)
  deadline=time.monotonic()+15
@@ -104,6 +120,8 @@ export function updateLogin(name) {
  assert search('users','schema',mode='exact',detail='full')['results'][0]['kind']=='schema'
  fallback=search('user authentication','schema',mode='semantic',detail='full')['results']
  assert fallback and all(n['kind']=='schema' for n in fallback)
+ crowded=search('user authentication','all',mode='semantic',detail='full')['results']
+ assert {n['kind'] for n in crowded}=={'code','schema'},'SQL code candidates crowded out schema'
  assert search('login','code',detail='files')['files']==['auth.js']
  print('PASS schema/code exact and semantic retrieval through oversized SQL fallback',flush=True)
 

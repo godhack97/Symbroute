@@ -3,7 +3,7 @@
 Source SQL is fixed catalog SELECTs inside a read-only transaction. No application
 rows, defaults, routine bodies, expressions or comments are requested.
 """
-import collections,datetime,hashlib,json,os,re
+import collections,datetime,hashlib,json,os,re,time
 from pathlib import Path
 import psycopg
 from psycopg.rows import dict_row
@@ -38,6 +38,9 @@ def strings(path):
     elif ext in ('.ts','.tsx'):
         import tree_sitter_typescript as lang
         language=lang.language_tsx() if ext=='.tsx' else lang.language_typescript()
+    elif ext=='.php':
+        import tree_sitter_php as lang
+        language=lang.language_php()
     elif ext=='.py':
         import tree_sitter_python as lang
         language=lang.language()
@@ -45,7 +48,7 @@ def strings(path):
     source=path.read_bytes(); tree=Parser(Language(language)).parse(source);todo=[tree.root_node]
     while todo:
         node=todo.pop()
-        if node.type in ('string','template_string'):
+        if node.type in ('string','template_string','encapsed_string','heredoc','nowdoc'):
             text=source[node.start_byte:node.end_byte].decode(errors='replace')
             # Keep source-relative offsets; strip only the literal's first delimiter.
             yield text[1:-1],node.start_point.row
@@ -78,14 +81,16 @@ def references(root,tables,files):
         except (OSError,ValueError):continue
     return [(a,b,relation,{'origin':'schema_index','evidence':'static_sql_literal','confidence':'inferred','locations':locations}) for (a,b,relation),locations in output.items()]
 
-def prepare(catalog,database):
+def prepare(catalog,database,granularity="full"):
+    if granularity not in ("full","tables"):raise ValueError("Invalid schema granularity")
+    engine=catalog.get("engine","PostgreSQL")
     # Explicit field allowlists: ignore extra keys in offline snapshots.
     if catalog.get('format')!=1:raise ValueError('Unsupported catalog snapshot format')
     nodes=[];edges=[];tables={};columns={}
     prefix='db:'+database+':'
     def add(typ,qname,name,attrs,body):
         id=prefix+typ+':'+qname
-        attrs={'origin':'schema_index','database':database,'object_type':typ,'qualified_name':qname,'name':name,**attrs}
+        attrs={'origin':'schema_index','database':database,'engine':engine,'object_type':typ,'qualified_name':qname,'name':name,**attrs}
         safe_text(qname+'\n'+body)
         fingerprint=hashlib.sha256((qname+'\n'+body).encode()).hexdigest()
         nodes.append((id,'schema',qname,body,attrs,fingerprint));return id
@@ -96,13 +101,28 @@ def prepare(catalog,database):
         cols=[{'name':c['name'],'data_type':c['data_type'],'nullable':bool(c['nullable'])} for c in grouped[key]]
         typ=t.get('type','table')
         if typ not in ('table','view','materialized_view'):raise ValueError('Unknown relation type')
-        body=f'PostgreSQL {typ} {q}. Columns: '+', '.join(c['name']+' '+c['data_type'] for c in cols)
+        body=f'{engine} {typ} {q}. Columns: '+', '.join(c['name']+' '+c['data_type'] for c in cols)
         tables[key]=add(typ,q,t['name'],{'schema':t['schema'],'columns':cols},body)
+    if granularity=="tables":
+        # Keep every selected catalog field in table metadata without exploding
+        # a large CMS schema into tens of thousands of redundant vector nodes.
+        for id,kind,title,body,attrs,fingerprint in nodes:
+            key=(attrs['schema'],attrs['name'])
+            attrs['constraints']=[{k:c[k] for k in ('name','type','columns','target_schema','target_table','target_columns') if k in c} for c in catalog.get('constraints',[]) if (c['schema'],c['table'])==key]
+            attrs['indexes']=[{k:c[k] for k in ('name','columns','unique','primary','has_expression','has_predicate') if k in c} for c in catalog.get('indexes',[]) if (c['schema'],c['table'])==key]
+        for c in catalog.get('constraints',[]):
+            src=(c['schema'],c['table']);dst=(c.get('target_schema'),c.get('target_table'))
+            if c.get('type')=='f' and src in tables and dst in tables:
+                edges.append((tables[src],tables[dst],'references_table',{'origin':'schema_index','evidence':'foreign_key','confidence':'declared','columns':c.get('columns',[]),'target_columns':c.get('target_columns',[])}))
+        for r in catalog.get('routines',[]):
+            q=qualified(r['schema'],r['name'])+'('+r['arguments']+')'
+            add(r['type'],q,r['name'],{k:r[k] for k in ('schema','arguments','returns')},engine+' '+r['type']+' '+q+' returns '+str(r['returns']))
+        return nodes,edges,tables
     for key,cols in grouped.items():
         if key not in tables:continue
         for c in cols:
             q=qualified(*key)+'.'+c['name'];attrs={'schema':key[0],'table':key[1],'data_type':c['data_type'],'nullable':bool(c['nullable'])}
-            id=add('column',q,c['name'],attrs,f"PostgreSQL column {q}, type {c['data_type']}, nullable {bool(c['nullable'])}.")
+            id=add('column',q,c['name'],attrs,f"{engine} column {q}, type {c['data_type']}, nullable {bool(c['nullable'])}.")
             columns[(*key,c['name'])]=id;edges.append((tables[key],id,'has_column',{'origin':'schema_index','evidence':'pg_catalog','confidence':'declared'}))
     for category,typ in [('constraints','constraint'),('indexes','index')]:
         for c in catalog.get(category,[]):
@@ -110,7 +130,7 @@ def prepare(catalog,database):
             if key not in tables:continue
             attrs={k:c[k] for k in ('schema','table','columns','type','target_schema','target_table','target_columns','unique','primary','has_expression','has_predicate') if k in c}
             q=qualified(*key)+'.'+c['name']
-            body=f'PostgreSQL {typ} {q}. '+json.dumps(attrs,ensure_ascii=False)
+            body=f'{engine} {typ} {q}. '+json.dumps(attrs,ensure_ascii=False)
             id=add(typ,q,c['name'],attrs,body);edges.append((tables[key],id,'has_'+typ,{'origin':'schema_index','evidence':'pg_catalog','confidence':'declared'}))
             target=(c.get('target_schema'),c.get('target_table'))
             if typ=='constraint' and c.get('type')=='f' and target in tables:
@@ -120,12 +140,12 @@ def prepare(catalog,database):
                         edges.append((columns[(*key,src)],columns[(*target,dst)],'references_column',{'origin':'schema_index','evidence':'foreign_key','confidence':'declared'}))
     for r in catalog.get('routines',[]):
         q=qualified(r['schema'],r['name'])+'('+r['arguments']+')'
-        add(r['type'],q,r['name'],{k:r[k] for k in ('schema','arguments','returns')},'PostgreSQL '+r['type']+' '+q+' returns '+str(r['returns']))
+        add(r['type'],q,r['name'],{k:r[k] for k in ('schema','arguments','returns')},engine+' '+r['type']+' '+q+' returns '+str(r['returns']))
     return nodes,edges,tables
 
 def publish(catalog,project,database,root):
     project=scope(project);database=scope(database);initialize()
-    nodes,edges,tables=prepare(catalog,database)
+    nodes,edges,tables=prepare(catalog,database,os.environ.get("SYMBROUTE_SCHEMA_GRANULARITY","full"))
     if not tables:raise ValueError('Empty catalog; previous index preserved')
     with db() as c:
         file_rows=c.execute("SELECT id,title,attrs FROM items WHERE project=%s AND kind='code' AND status='active' AND attrs->>'source_file' IS NOT NULL",(project,)).fetchall()
@@ -142,7 +162,7 @@ def publish(catalog,project,database,root):
     enriched=[]
     for id,kind,title,body,attrs,fingerprint in nodes:
         if id in context:
-            body+='\nReferenced by code files: '+', '.join(sorted(set(context[id])))
+            body='Referenced by code files: '+', '.join(sorted(set(context[id])))+'\n'+body
             fingerprint=hashlib.sha256((title+'\n'+body).encode()).hexdigest()
         enriched.append((id,kind,title,body,attrs,fingerprint))
     nodes=enriched
@@ -154,7 +174,8 @@ def publish(catalog,project,database,root):
         with db() as c:
             for f,v in zip(batch,values):
                 cache[f]=vector(v);c.execute('INSERT INTO embedding_cache VALUES(%s,%s::vector) ON CONFLICT DO NOTHING',(f,cache[f]))
-    summary={'database':database,'relations':len(tables),'nodes':len(nodes),'edges':len(edges),'code_reference_edges':len(refs),'captured_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'source':'PostgreSQL catalogs only; no application rows/defaults/expressions/comments/routine bodies','schemas':sorted({s for s,t in tables})}
+        time.sleep(min(1,max(0,int(os.environ.get('SYMBROUTE_IMPORT_PAUSE_MS','0'))/1000)))
+    summary={'database':database,'engine':catalog.get('engine','PostgreSQL'),'granularity':os.environ.get('SYMBROUTE_SCHEMA_GRANULARITY','full'),'relations':len(tables),'nodes':len(nodes),'edges':len(edges),'code_reference_edges':len(refs),'captured_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'source':'Catalog metadata only; no application rows/defaults/expressions/comments/routine bodies','schemas':sorted({s for s,t in tables})}
     with db() as c:
         # Shared project lock also serializes the code importer publication.
         c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(project,))

@@ -264,7 +264,7 @@ async fn main() -> anyhow::Result<()> {
     engine.refresh().await?;
     let projects = {
         let c = engine.pool.get().await?;
-        c.query("SELECT project FROM sync_state", &[])
+        c.query("SELECT project FROM sync_state ORDER BY updated_at DESC LIMIT 4", &[])
             .await?
             .iter()
             .map(|r| r.get::<_, String>(0))

@@ -269,3 +269,21 @@ The test uses temporary source/index databases, a source account that cannot rea
 application rows, and sentinel values in rows/defaults/comments/routine bodies.
 It checks that none reach the index, plus catalog relationships, code links,
 scoped search, dropped-object cleanup and preservation across repeated imports.
+
+
+## Central indexes for multiple projects (0.3)
+
+The optional [central queue](fleet/README.md) collects approved source trees over
+existing SSH aliases and runs all extraction, embedding and searches on one server.
+A private per-project registry exposes pending, running, ready and blocked states.
+Use `symbroute_projects(query="example.com")` to find a canonical project or domain
+alias; default brief output keeps the list compact. Full detail adds provenance.
+
+The worker is serial and resource limited. Source collection skips credentials,
+media, dependencies and CMS cores, validates snapshot integrity and preserves the
+previous index on failure. PHP and Node MySQL exporters and a Docker PostgreSQL
+export mode send catalog metadata without copying source passwords. Large CMS
+schemas can use compact table cards with their columns/keys inside full metadata.
+Initial vectorization runs in the background; a registered project is not searchable
+until its code or schema index has been published. Queue state is separate from
+published index freshness, and live database row values are never synchronized.
